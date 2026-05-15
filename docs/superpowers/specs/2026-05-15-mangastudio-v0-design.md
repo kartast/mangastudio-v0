@@ -31,7 +31,7 @@ The app runs on `localhost:3333`. All project data lives on disk in a workspace 
 | UI | Tailwind CSS + shadcn/ui |
 | AI text generation | Vercel AI SDK — `generateObject`, `streamText` |
 | AI image generation | Vercel AI SDK — `generateImage` (OpenAI `gpt-image-1`) |
-| Image editing (mask) | OpenAI SDK — `/v1/images/edits` (AI SDK doesn't support multi-image edit) |
+| Image editing (mask) | Vercel AI SDK — `generateImage` with `prompt.images` + `prompt.mask` |
 | Text model | `gpt-4.5` via `@ai-sdk/openai` |
 | Image model | `gpt-image-1` via `@ai-sdk/openai` |
 | Schema validation | Zod (doubles as TypeScript types) |
@@ -70,23 +70,53 @@ export const STAGES: StageConfig[] = [
 
 That's it. Routing, wizard header, and navigation update automatically.
 
+### Stage Registry Shape
+
+The registry uses explicit static imports — not dynamic string imports (which are not reliably enumerable by Webpack/Turbopack):
+
+```typescript
+// stages/index.ts
+import { StoryStage } from './story/page';
+import { WorldStage } from './world/page';
+import { ConceptStage } from './concept/page';
+import { VisualsStage } from './visuals/page';
+import { EpisodeStage } from './episode/page';
+import type { ComponentType } from 'react';
+
+export type StageConfig = {
+  id: string;
+  title: string;
+  description: string;
+  component: ComponentType<{ slug: string }>;
+};
+
+export const STAGES: StageConfig[] = [
+  { id: 'story',   title: 'Story',   description: 'Define narrative foundation', component: StoryStage },
+  { id: 'world',   title: 'World',   description: 'Define visual vocabulary',    component: WorldStage },
+  { id: 'concept', title: 'Concept', description: 'Choose visual direction',      component: ConceptStage },
+  { id: 'visuals', title: 'Visuals', description: 'Generate character & location refs', component: VisualsStage },
+  { id: 'episode', title: 'Episode', description: 'Script and generate panels',   component: EpisodeStage },
+];
+```
+
 ### How Dynamic Routing Works
 
-`app/[series]/[stage]/page.tsx` receives the `stage` param and does a lookup:
+`app/[series]/[stage]/page.tsx` receives the `stage` param (awaited as a Promise per Next.js 15) and looks it up in the registry:
 
 ```typescript
 import { STAGES } from '@/stages/index';
-import dynamic from 'next/dynamic';
+import { notFound } from 'next/navigation';
 
-export default async function StagePage({ params }: { params: { series: string; stage: string } }) {
-  const found = STAGES.find(s => s.id === params.stage);
+export default async function StagePage({ params }: { params: Promise<{ series: string; stage: string }> }) {
+  const { series, stage } = await params;
+  const found = STAGES.find(s => s.id === stage);
   if (!found) notFound();
-  const StageComponent = dynamic(() => import(`@/stages/${params.stage}/page`));
-  return <StageComponent slug={params.series} />;
+  const { component: StageComponent } = found;
+  return <StageComponent slug={series} />;
 }
 ```
 
-Each stage page exports a default component that receives `{ slug: string }` as props.
+Each stage component exports a named component that receives `{ slug: string }` as props. Adding a new stage requires a real import in `stages/index.ts` — intentional, makes the dependency graph explicit.
 
 ### Stage Module Contents
 
@@ -152,14 +182,28 @@ Central UI component used in every stage for every AI action.
 Props:
 ```typescript
 type PromptPanelProps = {
-  inputs: Array<{ label: string; value: string }>;
-  defaultPrompt: string;          // From prompts.ts composer
+  inputs: Array<{ label: string; value: string }>;  // Visible inputs summary
+  defaultPrompt: string;          // From prompts.ts composer (editable)
   defaultModel: string;
   allowedModels: string[];
-  onGenerate: (prompt: string, model: string) => void;
+  variants?: number;              // For image gen: 1–4
+  onGenerate: (prompt: string, model: string, variants: number) => void;
+  onReset: () => void;            // Reset prompt to defaultPrompt
   loading: boolean;
+  status?: string;                // e.g. "Generating image 3 of 9…"
+  error?: string;
+  disabled?: { reason: string };  // e.g. "Save story bible first"
 };
 ```
+
+The panel includes:
+- **Inputs summary** (read-only chips showing what data fed the prompt)
+- **Editable textarea** (pre-filled, user can dirty it; Reset button restores default)
+- **Model picker** (strong default, dropdown)
+- **Variant stepper** (1–4, image jobs only)
+- **Generate button** (disabled with tooltip when `disabled` is set)
+- **Progress status** while job is running
+- **Error display** with retry button on failure
 
 ---
 
@@ -167,24 +211,29 @@ type PromptPanelProps = {
 
 ### Unified Generation Endpoint
 
+Server validates all inputs before queuing: slug format, path traversal check, `schema` against `SCHEMA_REGISTRY` whitelist, `model` against allowed models list, `variants` clamped 1–4, mask size cap, artifact ownership.
+
+Server reloads trusted project state (story bible, art bible, library) before executing — client prompt is used as-is but artifact references are re-validated server-side.
+
 ```
 POST /api/generate
 Body: {
   slug: string;
   kind: 'text' | 'image';
   prompt: string;                  // User-visible, possibly edited
-  schema?: string;                 // Zod schema name (for text jobs)
+  schema?: string;                 // Zod schema name key in SCHEMA_REGISTRY (text jobs)
+  model?: string;                  // Must be in server-side allowedModels list
   artifactMeta?: {
     imageKind?: ImageKind;
     subjectId?: string;
     displayName?: string;
     episodeId?: string;
   };
-  styleRefArtifactId?: string;    // For image CREATE with style ref
-  baseArtifactId?: string;        // For EDIT mode
+  styleRefArtifactId?: string;    // Validated server-side against library
+  baseArtifactId?: string;        // For EDIT mode; must match baseVersion
   baseVersion?: number;
-  variants?: number;
-  maskBase64?: string;            // For mask-based image editing
+  variants?: number;               // Clamped to 1–4 server-side
+  maskBase64?: string;            // Size-capped; saved to disk before job runs
 }
 Response: { jobId: string }
 
@@ -254,41 +303,77 @@ const { image } = await generateImage({
 await fs.writeFile(targetAbsPath, Buffer.from(image.base64, 'base64'));
 ```
 
-### Image Editing — OpenAI SDK (EDIT mode only)
+### Image Editing — AI SDK `generateImage` with reference + mask
 
-For the `ImageEditorModal` mask flow. AI SDK's `generateImage` is text-to-image only and does not support reference images or masks. This is the only place the raw OpenAI SDK is used:
+AI SDK supports inpainting natively for `gpt-image-1`. The `ImageEditorModal` mask flow uses:
 
 ```typescript
-import OpenAI from 'openai';
-const client = new OpenAI();
+import { generateImage } from 'ai';
+import { imageModel } from '@/lib/ai';
+import fs from 'fs';
 
-const result = await client.images.edit({
-  model: 'gpt-image-1',
-  image: fs.createReadStream(sourceAbsPath),
-  mask: fs.createReadStream(maskAbsPath),
-  prompt,
+const sourceBuffer = fs.readFileSync(sourceAbsPath);
+const maskBuffer = fs.readFileSync(maskAbsPath);
+
+const { images } = await generateImage({
+  model: imageModel,
+  prompt: {
+    text: prompt,
+    images: [sourceBuffer],
+    mask: maskBuffer,   // Transparent areas = edit regions
+  },
+  size: '1024x1024',
+  providerOptions: { openai: { quality: 'medium' } },
+});
+await fs.promises.writeFile(targetAbsPath, images[0].uint8Array);
+```
+
+No raw OpenAI SDK needed — AI SDK handles all image generation and editing.
+
+### Style Reference
+
+The selected concept panel's actual image is passed as a style reference via `prompt.images` on CREATE renders:
+
+```typescript
+const { images } = await generateImage({
+  model: imageModel,
+  prompt: {
+    text: composedPrompt,       // includes style directives in text
+    images: [styleRefBuffer],   // the selected concept panel image
+  },
   size: '1024x1024',
 });
 ```
 
-### Style Reference
-
-Style references are not passed as images to `generateImage` (not supported by the standard API). Instead, the selected concept panel's `scenePrompt` + art bible `styleDirectives` are prepended to every subsequent CREATE prompt. This is handled by `lib/imagePrompts.ts`:
-
-```typescript
-export function withStyleContext(basePrompt: string, styleRef: StyleRefContext): string {
-  return `Style: ${styleRef.scenePrompt}. ${styleRef.directives.join('. ')}.\n\n${basePrompt}`;
-}
-```
+`lib/imagePrompts.ts` also embeds the `scenePrompt` and `styleDirectives` in the text prompt for additional reinforcement.
 
 ---
 
 ## Job Queue
 
-Handles both text and image jobs. Same disk-manifest + poll pattern.
+Handles both text and image jobs. Disk-manifest + poll pattern.
+
+### Execution Model
+
+Next.js route handlers cannot fire-and-forget background work reliably across all runtimes. This app is **local-only Node.js** (`next dev --turbopack`), so we use an in-process singleton queue stored on `globalThis` (same pattern as MangaMaker's `oauthProxyManager`). `setImmediate` fires the job after the HTTP response returns. The manifest is written to disk before the response so a crashed process leaves a discoverable `queued` job that the next request can resume.
 
 ```typescript
-// lib/jobs.ts
+// lib/jobs.ts — in-process singleton
+const GLOBAL_KEY = '__msJobRunner';
+type GlobalWithRunner = typeof globalThis & { [GLOBAL_KEY]?: JobRunner };
+
+function getRunner(): JobRunner {
+  const g = globalThis as GlobalWithRunner;
+  if (!g[GLOBAL_KEY]) g[GLOBAL_KEY] = new JobRunner();
+  return g[GLOBAL_KEY]!;
+}
+```
+
+This is **not** deployable to Vercel/serverless — explicitly out of scope for v0 (local-only constraint).
+
+### Job Type
+
+```typescript
 type JobKind = 'text' | 'image';
 
 type Job = {
@@ -297,17 +382,36 @@ type Job = {
   kind: JobKind;
   status: 'queued' | 'running' | 'done' | 'error';
   prompt: string;
-  schema?: string;          // text jobs
+  schema?: string;              // text jobs: key in SCHEMA_REGISTRY
   artifactId: string;
+  artifactMeta?: ArtifactMeta;
+  styleRefArtifactId?: string;
+  baseArtifactId?: string;
+  baseVersion?: number;
+  variants?: number;
+  maskRelPath?: string;
+  model: string;               // record which model was used
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
-  result?: unknown;
+  result?: JobResult;          // stored on completion
   error?: string;
+};
+
+type JobResult = {
+  artifactId: string;
+  activeVersion: number;
+  versions: Array<{ n: number; relPath?: string; content?: unknown }>;
 };
 ```
 
-Concurrency cap: 3 simultaneous jobs per project. Text jobs are fast (< 5s) so they rarely queue; image jobs (15–60s) are the primary queue consumer.
+### Metadata Persisted per Artifact Version
+
+Every generated version stores: `model`, `prompt` (user-visible), `composedPrompt` (full prompt sent), `providerMetadata` (from AI SDK response), `size`, `quality`, `createdAt`. This enables reproducibility and later edits.
+
+### Concurrency
+
+Cap: 3 simultaneous jobs per project. Text jobs (< 5s) rarely queue; image jobs (15–60s) are the primary queue consumer.
 
 ---
 
@@ -419,8 +523,48 @@ mangastudio_v0/
 | 1 | Story | (form only, no AI) | — | `story_bible.json` |
 | 2 | World | (form only, no AI) | — | `art_bible.json` |
 | 3 | Concept | Generate 3 style directions → 9 panels | `generateObject` + `generateImage` | `style-ref` artifact |
-| 4 | Visuals | Generate character + location refs | `generateImage` | char/location artifacts |
-| 5 | Episode | Script + generate panels | `generateObject` + `streamText` + `generateImage` | panel artifacts |
+| 4 | Visuals | Generate character + location refs | `generateImage` (+ `prompt.images` for style ref) | char/location artifacts |
+| 5 | Episode | Script panels → generate images | `generateObject` (structured script) + `generateImage` | panel artifacts |
+
+Note: `streamText` is not used in v0. Episode script generation uses `generateObject` with `EpisodeScript` schema (synchronous, returns full structured result). Streaming can be added in a future stage if the script takes too long.
+
+---
+
+## Workspace & Disk Contract
+
+### Workspace Root
+
+Set via `MANGA_WORKSPACE` env var, defaults to `~/.mangastudio`. All file paths are validated with `isInsideWorkspace()` before read/write to prevent path traversal.
+
+### Directory Layout
+
+```
+$MANGA_WORKSPACE/
+  {slug}/
+    series.json
+    story_bible.json
+    art_bible.json
+    library.json
+    library/
+      {artifactId}/
+        v1.png
+        v2.png
+        v1.mask.png    # mask used to generate v2
+    episodes/
+      {episodeId}.json
+    .mangastudio/
+      jobs/
+        {jobId}.json   # job manifests
+      text-out/        # temp files for text job results
+```
+
+### JSON Write Safety
+
+All JSON files are written atomically: write to `<file>.tmp`, then `fs.rename()`. The library uses a per-project file lock (advisory) to prevent concurrent writes corrupting `library.json`.
+
+### Cleanup
+
+Failed image jobs: placeholder versions with no file on disk are cleaned up on the next `/api/library/[slug]` read (reconcile pass). Failed text jobs: temp files are deleted by the job runner. Partial mask files are deleted if the job fails.
 
 ---
 
