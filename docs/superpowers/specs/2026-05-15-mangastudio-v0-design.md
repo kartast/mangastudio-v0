@@ -7,9 +7,9 @@
 
 ## Overview
 
-MangaStudio v0 is a local-first web app that guides a creator from story idea to complete manga episode through a 5-stage wizard. It is a fresh rewrite of MangaMaker, replacing all subprocess-based AI (Codex CLI, openai-oauth proxy) with the Vercel AI SDK.
+MangaStudio v0 is a web app deployed on Vercel that guides a creator from story idea to complete manga episode through a 5-stage wizard. It is a fresh rewrite of MangaMaker, replacing all subprocess-based AI (Codex CLI, openai-oauth proxy) with the Vercel AI SDK + Trigger.dev for background image generation.
 
-The app runs on `localhost:3333`. All project data lives on disk in a workspace directory.
+Data is stored in Vercel Postgres (structured data) and Vercel Blob (images). Auth is handled by Vercel Auth.
 
 ---
 
@@ -19,7 +19,7 @@ The app runs on `localhost:3333`. All project data lives on disk in a workspace 
 2. **Strong defaults** — prompts are pre-composed from story/art bible data. The user edits, not writes from scratch.
 3. **Plug-and-play stages** — the wizard is config-driven. Adding a new stage = add a folder + one registry entry.
 4. **Everything is text or image generation** — all AI actions flow through the same `PromptPanel` → `POST /api/generate` → poll pattern.
-5. **One API key** — `OPENAI_API_KEY` in `.env.local`. No subprocesses, no proxy.
+5. **One AI key** — `OPENAI_API_KEY`. No subprocesses, no proxy. Trigger.dev handles background execution.
 
 ---
 
@@ -29,14 +29,17 @@ The app runs on `localhost:3333`. All project data lives on disk in a workspace 
 |---------|--------|
 | Framework | Next.js 15 (App Router), TypeScript |
 | UI | Tailwind CSS + shadcn/ui |
-| AI text generation | Vercel AI SDK — `generateObject`, `streamText` |
-| AI image generation | Vercel AI SDK — `generateImage` (OpenAI `gpt-image-1`) |
+| AI text generation | Vercel AI SDK — `generateObject` |
+| AI image generation | Vercel AI SDK — `generateImage` (`gpt-image-1`) |
 | Image editing (mask) | Vercel AI SDK — `generateImage` with `prompt.images` + `prompt.mask` |
 | Text model | `gpt-4.5` via `@ai-sdk/openai` |
 | Image model | `gpt-image-1` via `@ai-sdk/openai` |
+| Background jobs | Trigger.dev — image generation tasks run on dedicated compute |
 | Schema validation | Zod (doubles as TypeScript types) |
-| Storage | Local disk, workspace directory |
-| Port | 3333 |
+| Image storage | Vercel Blob |
+| Structured data | Vercel Postgres (series, library, bibles, job status) |
+| Auth | Vercel Auth (one-click, protects all routes) |
+| Deployment | Vercel |
 
 ---
 
@@ -349,69 +352,96 @@ const { images } = await generateImage({
 
 ---
 
-## Job Queue
+## Job Queue — Trigger.dev
 
-Handles both text and image jobs. Disk-manifest + poll pattern.
+Image generation runs as Trigger.dev tasks on dedicated compute (outside Vercel functions). Text generation (`generateObject`) is fast enough to run inline in the API route — no queue needed.
 
-### Execution Model
+### Flow
 
-Next.js route handlers cannot fire-and-forget background work reliably across all runtimes. This app is **local-only Node.js** (`next dev --turbopack`), so we use an in-process singleton queue stored on `globalThis` (same pattern as MangaMaker's `oauthProxyManager`). `setImmediate` fires the job after the HTTP response returns. The manifest is written to disk before the response so a crashed process leaves a discoverable `queued` job that the next request can resume.
+```
+POST /api/generate (image job)
+  → validate inputs
+  → insert job row in Postgres (status: queued)
+  → tasks.trigger("generate-image", { jobId, prompt, ... })
+  → return { jobId } immediately
 
-```typescript
-// lib/jobs.ts — in-process singleton
-const GLOBAL_KEY = '__msJobRunner';
-type GlobalWithRunner = typeof globalThis & { [GLOBAL_KEY]?: JobRunner };
+Trigger.dev worker picks up the task:
+  → generateImage() via AI SDK
+  → upload result to Vercel Blob
+  → update job row in Postgres (status: done, blobUrl)
+  → update artifact row in Postgres
 
-function getRunner(): JobRunner {
-  const g = globalThis as GlobalWithRunner;
-  if (!g[GLOBAL_KEY]) g[GLOBAL_KEY] = new JobRunner();
-  return g[GLOBAL_KEY]!;
-}
+Client polls GET /api/generate/[jobId]/status
+  → SELECT from Postgres jobs table
+  → returns { status, result? }
 ```
 
-This is **not** deployable to Vercel/serverless — explicitly out of scope for v0 (local-only constraint).
-
-### Job Type
+### Trigger.dev Task
 
 ```typescript
-type JobKind = 'text' | 'image';
+// trigger/generate-image.ts
+import { task } from "@trigger.dev/sdk";
+import { generateImage } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { put } from "@vercel/blob";
+import { db } from "@/lib/db";
 
-type Job = {
-  id: string;
-  slug: string;
-  kind: JobKind;
-  status: 'queued' | 'running' | 'done' | 'error';
-  prompt: string;
-  schema?: string;              // text jobs: key in SCHEMA_REGISTRY
-  artifactId: string;
-  artifactMeta?: ArtifactMeta;
-  styleRefArtifactId?: string;
-  baseArtifactId?: string;
-  baseVersion?: number;
-  variants?: number;
-  maskRelPath?: string;
-  model: string;               // record which model was used
-  createdAt: string;
-  startedAt?: string;
-  completedAt?: string;
-  result?: JobResult;          // stored on completion
-  error?: string;
-};
+export const generateImageTask = task({
+  id: "generate-image",
+  run: async (payload: GenerateImagePayload) => {
+    await db.jobs.updateStatus(payload.jobId, "running");
 
-type JobResult = {
-  artifactId: string;
-  activeVersion: number;
-  versions: Array<{ n: number; relPath?: string; content?: unknown }>;
-};
+    const promptInput = payload.styleRefBlobUrl
+      ? { text: payload.prompt, images: [await fetchBuffer(payload.styleRefBlobUrl)] }
+      : payload.prompt;
+
+    const { images, providerMetadata } = await generateImage({
+      model: openai.image("gpt-image-1"),
+      prompt: promptInput,
+      size: "1024x1024",
+      providerOptions: { openai: { quality: "medium" } },
+    });
+
+    const { url } = await put(`artifacts/${payload.artifactId}/v${payload.versionN}.png`,
+      images[0].uint8Array, { access: "public" });
+
+    await db.artifacts.addVersion({ ...payload, blobUrl: url, providerMetadata });
+    await db.jobs.updateStatus(payload.jobId, "done", { blobUrl: url });
+  },
+});
+```
+
+### 9-Panel Concept Generation
+
+Uses `batch.triggerByTaskAndWait` to fire all 9 in parallel:
+
+```typescript
+const results = await batch.triggerByTaskAndWait(
+  panels.map(p => ({ task: generateImageTask, payload: p }))
+);
+```
+
+### Job Row Schema (Postgres)
+
+```sql
+CREATE TABLE jobs (
+  id          TEXT PRIMARY KEY,
+  slug        TEXT NOT NULL,
+  kind        TEXT NOT NULL,       -- 'image' | 'text'
+  status      TEXT NOT NULL,       -- 'queued' | 'running' | 'done' | 'error'
+  prompt      TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  artifact_id TEXT NOT NULL,
+  result      JSONB,               -- { blobUrl, versionN } on done
+  error       TEXT,
+  created_at  TIMESTAMPTZ DEFAULT now(),
+  updated_at  TIMESTAMPTZ DEFAULT now()
+);
 ```
 
 ### Metadata Persisted per Artifact Version
 
-Every generated version stores: `model`, `prompt` (user-visible), `composedPrompt` (full prompt sent), `providerMetadata` (from AI SDK response), `size`, `quality`, `createdAt`. This enables reproducibility and later edits.
-
-### Concurrency
-
-Cap: 3 simultaneous jobs per project. Text jobs (< 5s) rarely queue; image jobs (15–60s) are the primary queue consumer.
+Every generated version stores: `model`, `prompt`, `blob_url`, `provider_metadata` (from AI SDK), `size`, `quality`, `created_at`. Enables reproducibility and later edits.
 
 ---
 
@@ -496,16 +526,19 @@ mangastudio_v0/
 │   │   └── ...
 │   └── episode/
 │       └── ...
+├── trigger/
+│   ├── generate-image.ts                 # Trigger.dev image generation task
+│   └── generate-image-batch.ts          # Batch task for concept panel fan-out
 ├── lib/
 │   ├── ai.ts                             # textModel, imageModel exports
 │   ├── schemas.ts                        # All Zod schemas + SCHEMA_REGISTRY
-│   ├── types.ts                          # Types derived from Zod schemas
-│   ├── workspace.ts                      # Workspace root, path helpers
-│   ├── project.ts                        # Read/write project JSON files
-│   ├── library.ts                        # library.json + file lock
-│   ├── jobs.ts                           # Disk-based job queue (text + image)
-│   ├── generate.ts                       # Job executor: generateObject / generateImage
-│   └── imagePrompts.ts                   # Style context injection
+│   ├── types.ts                          # Types derived from Zod schemas + Drizzle
+│   ├── db.ts                             # Drizzle client + typed query helpers
+│   ├── db/
+│   │   └── schema.ts                     # Drizzle schema (series, artifacts, jobs, episodes)
+│   ├── blob.ts                           # Vercel Blob helpers (upload, getUrl)
+│   ├── generate.ts                       # Inline text generation (generateObject)
+│   └── imagePrompts.ts                   # Style context injection for prompts
 └── components/
     ├── ui/                               # shadcn/ui primitives
     ├── PromptPanel.tsx                   # Central AI action component
@@ -530,48 +563,109 @@ Note: `streamText` is not used in v0. Episode script generation uses `generateOb
 
 ---
 
-## Workspace & Disk Contract
+## Data Storage
 
-### Workspace Root
+### Vercel Blob — Images
 
-Set via `MANGA_WORKSPACE` env var, defaults to `~/.mangastudio`. All file paths are validated with `isInsideWorkspace()` before read/write to prevent path traversal.
-
-### Directory Layout
+All generated images are stored in Vercel Blob with public access URLs:
 
 ```
-$MANGA_WORKSPACE/
-  {slug}/
-    series.json
-    story_bible.json
-    art_bible.json
-    library.json
-    library/
-      {artifactId}/
-        v1.png
-        v2.png
-        v1.mask.png    # mask used to generate v2
-    episodes/
-      {episodeId}.json
-    .mangastudio/
-      jobs/
-        {jobId}.json   # job manifests
-      text-out/        # temp files for text job results
+artifacts/{artifactId}/v{n}.png        # generated image
+artifacts/{artifactId}/v{n}.mask.png   # mask used for edit (if any)
 ```
 
-### JSON Write Safety
+`put()` from `@vercel/blob` returns a stable public URL stored in Postgres.
 
-All JSON files are written atomically: write to `<file>.tmp`, then `fs.rename()`. The library uses a per-project file lock (advisory) to prevent concurrent writes corrupting `library.json`.
+### Vercel Postgres — Structured Data
 
-### Cleanup
+All structured data lives in Postgres. ORM: Drizzle (lightweight, TypeScript-first, works well with Vercel Postgres).
 
-Failed image jobs: placeholder versions with no file on disk are cleaned up on the next `/api/library/[slug]` read (reconcile pass). Failed text jobs: temp files are deleted by the job runner. Partial mask files are deleted if the job fails.
+```sql
+-- Series
+CREATE TABLE series (
+  slug        TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  genre       TEXT[] NOT NULL,
+  art_style   TEXT NOT NULL,
+  logline     TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ DEFAULT now()
+);
+
+-- Story + Art Bible stored as JSONB columns on series
+ALTER TABLE series ADD COLUMN story_bible JSONB;
+ALTER TABLE series ADD COLUMN art_bible   JSONB;
+
+-- Artifacts (library)
+CREATE TABLE artifacts (
+  id            TEXT PRIMARY KEY,
+  slug          TEXT NOT NULL REFERENCES series(slug),
+  kind          TEXT NOT NULL,     -- 'image' | 'text' | ...
+  image_kind    TEXT,              -- 'char' | 'location' | 'panel' | 'misc'
+  subject_id    TEXT,
+  display_name  TEXT NOT NULL,
+  active_version INT NOT NULL DEFAULT 1,
+  created_at    TIMESTAMPTZ DEFAULT now(),
+  updated_at    TIMESTAMPTZ DEFAULT now()
+);
+
+-- Artifact versions
+CREATE TABLE artifact_versions (
+  id                TEXT PRIMARY KEY,
+  artifact_id       TEXT NOT NULL REFERENCES artifacts(id),
+  n                 INT NOT NULL,
+  blob_url          TEXT,          -- Vercel Blob URL (image versions)
+  content           JSONB,         -- structured content (text versions)
+  prompt            TEXT,
+  composed_prompt   TEXT,
+  model             TEXT,
+  size              TEXT,
+  quality           TEXT,
+  provider_metadata JSONB,
+  is_candidate      BOOLEAN DEFAULT false,
+  parent_version    INT,
+  created_at        TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(artifact_id, n)
+);
+
+-- Jobs (see Job Queue section above)
+-- Episodes
+CREATE TABLE episodes (
+  id         TEXT PRIMARY KEY,
+  slug       TEXT NOT NULL REFERENCES series(slug),
+  title      TEXT NOT NULL,
+  script     JSONB,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+```
+
+### `lib/db.ts`
+
+Thin typed wrapper around Drizzle queries. No raw SQL in route handlers or tasks — all DB access goes through `lib/db.ts`.
 
 ---
 
+## Environment Variables
+
+```env
+# AI
+OPENAI_API_KEY=
+
+# Trigger.dev
+TRIGGER_SECRET_KEY=
+
+# Vercel (auto-injected on Vercel, set manually for local dev)
+POSTGRES_URL=
+BLOB_READ_WRITE_TOKEN=
+
+# Vercel Auth (auto-injected)
+AUTH_SECRET=
+```
+
 ## Constraints
 
-- Local-only: single user, no auth, no cloud storage
-- Workspace on disk; images stored as PNG files
-- `OPENAI_API_KEY` required in `.env.local`
-- Dev server: `next dev --turbopack -p 3333`
-- No Codex CLI, no openai-oauth proxy subprocess
+- Requires Vercel deployment (Postgres + Blob + Auth are Vercel-native)
+- Local dev: use `vercel env pull .env.local` to get credentials, `trigger dev` to run tasks locally
+- No Codex CLI, no openai-oauth proxy
+- No disk storage — all data in Postgres + Vercel Blob
+- `streamText` not used in v0 (all text via `generateObject`)
