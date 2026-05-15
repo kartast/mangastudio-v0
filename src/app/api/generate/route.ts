@@ -14,7 +14,7 @@ export async function POST(req: Request) {
   let body: unknown;
   try { body = await req.json(); } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }); }
 
-  const { slug, kind, prompt, schema, model, artifactMeta, styleRefArtifactId, baseArtifactId, variants, maskBase64 } =
+  const { slug, kind, prompt, schema, model, artifactMeta, styleRefBlobUrl, baseArtifactId, variants, maskBase64 } =
     body as Record<string, unknown>;
 
   if (!slug || typeof slug !== 'string') return NextResponse.json({ error: 'Missing slug' }, { status: 400 });
@@ -58,8 +58,8 @@ export async function POST(req: Request) {
     model: resolvedModel,
     size: '1024x1024',
     quality: 'medium',
-    styleRefBlobUrl: typeof styleRefArtifactId === 'string' ? styleRefArtifactId : undefined,
+    styleRefBlobUrl: typeof styleRefBlobUrl === 'string' ? styleRefBlobUrl : undefined,
   });
 
-  return NextResponse.json({ jobId });
+  return NextResponse.json({ jobId, artifactId });
 }

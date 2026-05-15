@@ -25,10 +25,12 @@ export async function createSeries(data: {
   await db.insert(schema.series).values(data);
 }
 
-export async function updateSeriesBibles(slug: string, storyBible: unknown, artBible: unknown) {
-  await db.update(schema.series)
-    .set({ storyBible, artBible })
-    .where(eq(schema.series.slug, slug));
+export async function updateSeriesBibles(slug: string, updates: { storyBible?: unknown; artBible?: unknown }) {
+  const fields: Partial<typeof schema.series.$inferInsert> = {};
+  if (updates.storyBible !== undefined) fields.storyBible = updates.storyBible;
+  if (updates.artBible !== undefined) fields.artBible = updates.artBible;
+  if (Object.keys(fields).length === 0) return;
+  await db.update(schema.series).set(fields).where(eq(schema.series.slug, slug));
 }
 
 // ── Artifacts ────────────────────────────────────────────────────────────────

@@ -6,7 +6,7 @@ import { buildDirectionsPrompt, buildConceptPanelPrompt } from './prompts';
 import type { StoryBible, ArtBible, DirectionOption } from '@/lib/types';
 import { ALLOWED_TEXT_MODELS } from '@/lib/ai';
 
-type PanelState = { jobId: string; blobUrl?: string; status: string };
+type PanelState = { jobId: string; artifactId?: string; blobUrl?: string; status: string };
 
 export function ConceptStage({ slug }: { slug: string }) {
   const [story, setStory] = useState<StoryBible | null>(null);
@@ -61,8 +61,8 @@ export function ConceptStage({ slug }: { slug: string }) {
           artifactMeta: { imageKind: 'misc', subjectId: `concept-${key}`, displayName: `Concept ${key}` },
         }),
       });
-      const { jobId } = await res.json();
-      jobMap[key] = { jobId, status: 'queued' };
+      const data = await res.json();
+      jobMap[key] = { jobId: data.jobId, artifactId: data.artifactId, status: 'queued' };
     }));
     setPanels(jobMap);
     pollPanels(jobMap);
@@ -84,11 +84,11 @@ export function ConceptStage({ slug }: { slug: string }) {
     }, 2000);
   }
 
-  async function commitPanel(jobId: string) {
+  async function commitPanel(artifactId: string) {
     await fetch(`/api/concept/${slug}/commit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ artifactId: jobId }),
+      body: JSON.stringify({ artifactId }),
     });
     setCommitted(true);
   }
@@ -148,7 +148,7 @@ export function ConceptStage({ slug }: { slug: string }) {
                     <div key={pi} className="aspect-square border rounded bg-muted relative overflow-hidden">
                       {p?.blobUrl ? (
                         <img src={p.blobUrl} alt="" className="w-full h-full object-cover cursor-pointer hover:opacity-90"
-                          onClick={() => p.blobUrl && commitPanel(p.jobId)} />
+                          onClick={() => p.blobUrl && p.artifactId && commitPanel(p.artifactId)} />
                       ) : (
                         <div className="absolute inset-0 flex items-center justify-center">
                           <span className="text-xs text-muted-foreground">{p?.status ?? 'queued'}</span>

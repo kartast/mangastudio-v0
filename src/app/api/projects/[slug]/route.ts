@@ -10,7 +10,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
 
 export async function PUT(req: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const { storyBible, artBible } = await req.json();
-  await updateSeriesBibles(slug, storyBible, artBible);
+  const body = await req.json() as { storyBible?: unknown; artBible?: unknown };
+  await updateSeriesBibles(slug, body);
   return NextResponse.json({ ok: true });
 }
