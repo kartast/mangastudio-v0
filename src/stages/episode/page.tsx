@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { PromptPanel } from '@/components/PromptPanel';
 import { buildEpisodeScriptPrompt, buildPanelImagePrompt } from './prompts';
@@ -16,7 +16,9 @@ export function EpisodeStage({ slug }: { slug: string }) {
   const [panelCount, setPanelCount] = useState(8);
   const [script, setScript] = useState<EpisodeScript | null>(null);
   const [generatingScript, setGeneratingScript] = useState(false);
+  const [scriptError, setScriptError] = useState('');
   const [panelImages, setPanelImages] = useState<PanelImageState[]>([]);
+  const intervalsRef = useRef<ReturnType<typeof setInterval>[]>([]);
 
   useEffect(() => {
     fetch(`/api/projects/${slug}`).then(r => r.json()).then(d => {
@@ -34,6 +36,7 @@ export function EpisodeStage({ slug }: { slug: string }) {
 
   async function generateScript(prompt: string, model: string) {
     setGeneratingScript(true);
+    setScriptError('');
     try {
       const res = await fetch('/api/generate', {
         method: 'POST',
@@ -44,6 +47,8 @@ export function EpisodeStage({ slug }: { slug: string }) {
       const s = data.result as EpisodeScript;
       setScript(s);
       setPanelImages(s.panels.map(() => ({ jobId: null, blobUrl: null, loading: false })));
+    } catch {
+      setScriptError('Failed to generate script. Try again.');
     } finally {
       setGeneratingScript(false);
     }
@@ -78,7 +83,10 @@ export function EpisodeStage({ slug }: { slug: string }) {
         setPanelImages(ps => ps.map((p, i) => i === index ? { ...p, loading: false } : p));
       }
     }, 2000);
+    intervalsRef.current.push(iv);
   }
+
+  useEffect(() => () => { intervalsRef.current.forEach(clearInterval); }, []);
 
   if (!story || !art) return <p className="text-muted-foreground">Complete Story and World stages first.</p>;
 
@@ -117,6 +125,7 @@ export function EpisodeStage({ slug }: { slug: string }) {
         onGenerate={(p, m) => generateScript(p, m)}
         loading={generatingScript}
         status={generatingScript ? 'Generating script…' : undefined}
+        error={scriptError}
       />
 
       {script && (

@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { PromptPanel } from '@/components/PromptPanel';
 import { buildCharacterPrompt, buildLocationPrompt } from './prompts';
@@ -18,6 +18,7 @@ export function VisualsStage({ slug }: { slug: string }) {
   const [tab, setTab] = useState<'characters' | 'locations'>('characters');
   const [charStates, setCharStates] = useState<SubjectState[]>([]);
   const [locStates, setLocStates] = useState<SubjectState[]>([]);
+  const intervalsRef = useRef<ReturnType<typeof setInterval>[]>([]);
 
   useEffect(() => {
     fetch(`/api/projects/${slug}`).then(r => r.json()).then(d => {
@@ -45,27 +46,34 @@ export function VisualsStage({ slug }: { slug: string }) {
     const subjectId = kind === 'char' ? `char:c${index}` : `loc:l${index}`;
     const displayName = kind === 'char' ? story!.characters[index].name : art!.locations[index].name;
 
-    const res = await fetch('/api/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        slug, kind: 'image', prompt, model,
-        artifactMeta: { imageKind: kind === 'char' ? 'char' : 'location', subjectId, displayName },
-        styleRefBlobUrl,
-      }),
-    });
-    const { jobId } = await res.json();
-    setState(ss => ss.map((s, i) => i === index ? { ...s, jobId, loading: false } : s));
+    try {
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug, kind: 'image', prompt, model,
+          artifactMeta: { imageKind: kind === 'char' ? 'char' : 'location', subjectId, displayName },
+          styleRefBlobUrl,
+        }),
+      });
+      const { jobId } = await res.json();
+      setState(ss => ss.map((s, i) => i === index ? { ...s, jobId, loading: false } : s));
 
-    const iv = setInterval(async () => {
-      const data = await fetch(`/api/generate/${jobId}/status`).then(r => r.json());
-      if (data.status === 'done' && data.result?.blobUrl) {
-        clearInterval(iv);
-        setState(ss => ss.map((s, i) => i === index ? { ...s, blobUrl: data.result.blobUrl } : s));
-      }
-      if (data.status === 'error') clearInterval(iv);
-    }, 2000);
+      const iv = setInterval(async () => {
+        const data = await fetch(`/api/generate/${jobId}/status`).then(r => r.json());
+        if (data.status === 'done' && data.result?.blobUrl) {
+          clearInterval(iv);
+          setState(ss => ss.map((s, i) => i === index ? { ...s, blobUrl: data.result.blobUrl } : s));
+        }
+        if (data.status === 'error') clearInterval(iv);
+      }, 2000);
+      intervalsRef.current.push(iv);
+    } catch {
+      setState(ss => ss.map((s, i) => i === index ? { ...s, loading: false, error: 'Generation failed' } : s));
+    }
   }
+
+  useEffect(() => () => { intervalsRef.current.forEach(clearInterval); }, []);
 
   if (!story || !art) return <p className="text-muted-foreground">Complete Story and World stages first.</p>;
 

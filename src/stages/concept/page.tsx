@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { PromptPanel } from '@/components/PromptPanel';
 import { buildDirectionsPrompt, buildConceptPanelPrompt } from './prompts';
@@ -16,6 +16,7 @@ export function ConceptStage({ slug }: { slug: string }) {
   const [generatingDirections, setGeneratingDirections] = useState(false);
   const [directionsError, setDirectionsError] = useState('');
   const [committed, setCommitted] = useState(false);
+  const intervalsRef = useRef<ReturnType<typeof setInterval>[]>([]);
 
   useEffect(() => {
     fetch(`/api/projects/${slug}`).then(r => r.json()).then(d => {
@@ -82,7 +83,10 @@ export function ConceptStage({ slug }: { slug: string }) {
       setPanels({ ...current });
       if (allDone) clearInterval(interval);
     }, 2000);
+    intervalsRef.current.push(interval);
   }
+
+  useEffect(() => () => { intervalsRef.current.forEach(clearInterval); }, []);
 
   async function commitPanel(artifactId: string) {
     await fetch(`/api/concept/${slug}/commit`, {
