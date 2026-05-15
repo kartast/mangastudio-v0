@@ -9,6 +9,6 @@ export default defineConfig({
     setupFiles: ['./tests/setup.ts'],
   },
   resolve: {
-    alias: { '@': resolve(__dirname, '.') },
+    alias: { '@': resolve(__dirname, 'src') },
   },
 });
