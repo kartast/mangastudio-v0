@@ -43,12 +43,12 @@ export const artifactVersions = pgTable('artifact_versions', {
 
 export const jobs = pgTable('jobs', {
   id: text('id').primaryKey(),
-  slug: text('slug').notNull(),
+  slug: text('slug').notNull().references(() => series.slug),
   kind: text('kind').notNull(),
   status: text('status').notNull().default('queued'),
   prompt: text('prompt').notNull(),
   model: text('model').notNull(),
-  artifactId: text('artifact_id').notNull(),
+  artifactId: text('artifact_id').notNull().references(() => artifacts.id),
   result: jsonb('result'),
   error: text('error'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
