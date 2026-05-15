@@ -10,7 +10,7 @@ const emptyRule = () => ({ id: crypto.randomUUID(), name: '', description: '' })
 const emptyFaction = () => ({ id: crypto.randomUUID(), name: '', description: '' });
 
 export function StoryStage({ slug }: { slug: string }) {
-  const [characters, setCharacters] = useState([emptyCharacter()]);
+  const [characters, setCharacters] = useState<StoryBible['characters']>([emptyCharacter()]);
   const [worldRules, setWorldRules] = useState([emptyRule()]);
   const [factions, setFactions] = useState<ReturnType<typeof emptyFaction>[]>([]);
   const [seasonArc, setSeasonArc] = useState('');
