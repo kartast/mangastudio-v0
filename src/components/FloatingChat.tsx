@@ -31,7 +31,7 @@ export function FloatingChat() {
   const appliedFills = useRef<Set<string>>(new Set());
   const endRef = useRef<HTMLDivElement>(null);
 
-  const { messages, sendMessage, status } = useChat({
+  const { messages, sendMessage, status, error } = useChat({
     transport: new DefaultChatTransport({
       api: '/api/chat',
       body: () => ({
@@ -149,6 +149,13 @@ export function FloatingChat() {
                   </div>
                 );
               })}
+              {error && (
+                <div className="flex justify-start">
+                  <div className="bg-destructive/10 border border-destructive/30 rounded-2xl rounded-bl-sm px-4 py-2 text-sm text-destructive">
+                    Error: {error.message}
+                  </div>
+                </div>
+              )}
               {isStreaming && (
                 <div className="flex justify-start">
                   <div className="bg-muted rounded-2xl rounded-bl-sm px-4 py-2">
