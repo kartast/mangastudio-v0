@@ -1,9 +1,11 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { buildArtBibleFromForm } from './prompts';
 import type { ArtBible, StoryBible } from '@/lib/types';
+import { ChatContextProvider } from '@/contexts/ChatContext';
+import { FloatingChat } from '@/components/FloatingChat';
 
 const emptyArtChar = (id: string) => ({ id, physicalDescription: '', costume: '', distinguishingFeatures: '' });
 const emptyLocation = () => ({ id: crypto.randomUUID(), name: '', description: '', mood: '' });
@@ -35,6 +37,28 @@ export function WorldStage({ slug }: { slug: string }) {
     });
   }, [slug]);
 
+  const chatFields = useMemo(() => [
+    { name: 'styleDirectives', label: 'Style Directives', value: styleDirectives },
+    ...artChars.flatMap((c, i) => [
+      { name: `characters.${i}.physicalDescription`, label: `Character ${i + 1} Physical Description`, value: c.physicalDescription },
+      { name: `characters.${i}.costume`, label: `Character ${i + 1} Costume`, value: c.costume },
+      { name: `characters.${i}.distinguishingFeatures`, label: `Character ${i + 1} Distinguishing Features`, value: c.distinguishingFeatures },
+    ]),
+    ...locations.flatMap((l, i) => [
+      { name: `locations.${i}.name`, label: `Location ${i + 1} Name`, value: l.name },
+      { name: `locations.${i}.description`, label: `Location ${i + 1} Description`, value: l.description },
+      { name: `locations.${i}.mood`, label: `Location ${i + 1} Mood`, value: l.mood },
+    ]),
+  ], [artChars, locations, styleDirectives]);
+
+  const handleFill = useCallback((field: string, value: string) => {
+    if (field === 'styleDirectives') { setStyleDirectives(value); return; }
+    const cm = field.match(/^characters\.(\d+)\.(\w+)$/);
+    if (cm) { const [, i, k] = cm; setArtChars(cs => cs.map((c, j) => j === +i ? { ...c, [k]: value } : c)); return; }
+    const lm = field.match(/^locations\.(\d+)\.(\w+)$/);
+    if (lm) { const [, i, k] = lm; setLocations(ls => ls.map((l, j) => j === +i ? { ...l, [k]: value } : l)); }
+  }, []);
+
   const save = useCallback(async () => {
     setSaving(true);
     const artBible = buildArtBibleFromForm({
@@ -54,6 +78,7 @@ export function WorldStage({ slug }: { slug: string }) {
   if (!storyBible) return <p className="text-muted-foreground">Save the Story stage first.</p>;
 
   return (
+    <ChatContextProvider screenName="World / Art Bible" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8 max-w-2xl">
       <div>
         <h1 className="text-2xl font-bold">World</h1>
@@ -104,5 +129,7 @@ export function WorldStage({ slug }: { slug: string }) {
         {saved && <span className="text-sm text-green-600">Saved ✓</span>}
       </div>
     </div>
+    <FloatingChat />
+    </ChatContextProvider>
   );
 }

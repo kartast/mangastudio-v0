@@ -1,9 +1,11 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { buildStoryBibleFromForm } from './prompts';
 import type { StoryBible } from '@/lib/types';
+import { ChatContextProvider } from '@/contexts/ChatContext';
+import { FloatingChat } from '@/components/FloatingChat';
 
 const emptyCharacter = () => ({ id: crypto.randomUUID(), name: '', role: 'supporting' as const, personalitySummary: '', relationships: [] });
 const emptyRule = () => ({ id: crypto.randomUUID(), name: '', description: '' });
@@ -29,6 +31,32 @@ export function StoryStage({ slug }: { slug: string }) {
     });
   }, [slug]);
 
+  const chatFields = useMemo(() => [
+    { name: 'seasonArc', label: 'Season Arc', value: seasonArc },
+    ...characters.flatMap((c, i) => [
+      { name: `characters.${i}.name`, label: `Character ${i + 1} Name`, value: c.name },
+      { name: `characters.${i}.personalitySummary`, label: `Character ${i + 1} Personality`, value: c.personalitySummary },
+    ]),
+    ...worldRules.flatMap((r, i) => [
+      { name: `worldRules.${i}.name`, label: `World Rule ${i + 1} Name`, value: r.name },
+      { name: `worldRules.${i}.description`, label: `World Rule ${i + 1} Description`, value: r.description },
+    ]),
+    ...factions.flatMap((f, i) => [
+      { name: `factions.${i}.name`, label: `Faction ${i + 1} Name`, value: f.name },
+      { name: `factions.${i}.description`, label: `Faction ${i + 1} Description`, value: f.description },
+    ]),
+  ], [characters, worldRules, factions, seasonArc]);
+
+  const handleFill = useCallback((field: string, value: string) => {
+    if (field === 'seasonArc') { setSeasonArc(value); return; }
+    const cm = field.match(/^characters\.(\d+)\.(\w+)$/);
+    if (cm) { const [, i, k] = cm; setCharacters(cs => cs.map((c, j) => j === +i ? { ...c, [k]: value } : c)); return; }
+    const rm = field.match(/^worldRules\.(\d+)\.(\w+)$/);
+    if (rm) { const [, i, k] = rm; setWorldRules(rs => rs.map((r, j) => j === +i ? { ...r, [k]: value } : r)); return; }
+    const fm = field.match(/^factions\.(\d+)\.(\w+)$/);
+    if (fm) { const [, i, k] = fm; setFactions(fs => fs.map((f, j) => j === +i ? { ...f, [k]: value } : f)); }
+  }, []);
+
   const save = useCallback(async () => {
     setSaving(true);
     const storyBible = buildStoryBibleFromForm({ characters, worldRules, factions, seasonArc });
@@ -43,6 +71,7 @@ export function StoryStage({ slug }: { slug: string }) {
   }, [slug, characters, worldRules, factions, seasonArc]);
 
   return (
+    <ChatContextProvider screenName="Story Bible" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8 max-w-2xl">
       <div>
         <h1 className="text-2xl font-bold">Story</h1>
@@ -94,5 +123,7 @@ export function StoryStage({ slug }: { slug: string }) {
         {saved && <span className="text-sm text-green-600">Saved ✓</span>}
       </div>
     </div>
+    <FloatingChat />
+    </ChatContextProvider>
   );
 }

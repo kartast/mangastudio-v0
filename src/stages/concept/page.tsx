@@ -5,6 +5,8 @@ import { PromptPanel } from '@/components/PromptPanel';
 import { buildDirectionsPrompt, buildConceptPanelPrompt } from './prompts';
 import type { StoryBible, ArtBible, DirectionOption } from '@/lib/types';
 import { ALLOWED_TEXT_MODELS } from '@/lib/ai';
+import { ChatContextProvider } from '@/contexts/ChatContext';
+import { FloatingChat } from '@/components/FloatingChat';
 
 type PanelState = { jobId: string; artifactId?: string; blobUrl?: string; status: string };
 
@@ -102,6 +104,7 @@ export function ConceptStage({ slug }: { slug: string }) {
   const defaultPrompt = buildDirectionsPrompt(story, art);
 
   return (
+    <ChatContextProvider screenName="Concept — Visual Direction" fields={[]} onFill={() => {}}>
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold">Concept</h1>
@@ -167,5 +170,7 @@ export function ConceptStage({ slug }: { slug: string }) {
         </div>
       )}
     </div>
+    <FloatingChat />
+    </ChatContextProvider>
   );
 }

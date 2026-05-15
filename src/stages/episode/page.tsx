@@ -1,10 +1,12 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { PromptPanel } from '@/components/PromptPanel';
 import { buildEpisodeScriptPrompt, buildPanelImagePrompt } from './prompts';
 import type { StoryBible, ArtBible, EpisodeScript, EpisodePanel } from '@/lib/types';
 import { ALLOWED_TEXT_MODELS, ALLOWED_IMAGE_MODELS } from '@/lib/ai';
+import { ChatContextProvider } from '@/contexts/ChatContext';
+import { FloatingChat } from '@/components/FloatingChat';
 
 type PanelImageState = { jobId: string | null; blobUrl: string | null; loading: boolean };
 
@@ -33,6 +35,28 @@ export function EpisodeStage({ slug }: { slug: string }) {
       }
     });
   }, [slug]);
+
+  const chatFields = useMemo(() => {
+    if (!script) return [
+      { name: 'episodeTitle', label: 'Episode Title', value: episodeTitle },
+    ];
+    return [
+      { name: 'episodeTitle', label: 'Episode Title', value: episodeTitle },
+      ...script.panels.flatMap((p, i) => [
+        { name: `panels.${i}.sceneDescription`, label: `Panel ${p.panelNumber} Scene`, value: p.sceneDescription },
+        { name: `panels.${i}.caption`, label: `Panel ${p.panelNumber} Caption`, value: p.caption ?? '' },
+      ]),
+    ];
+  }, [script, episodeTitle]);
+
+  const handleFill = useCallback((field: string, value: string) => {
+    if (field === 'episodeTitle') { setEpisodeTitle(value); return; }
+    const pm = field.match(/^panels\.(\d+)\.(\w+)$/);
+    if (pm && script) {
+      const [, i, k] = pm;
+      setScript(s => s ? { ...s, panels: s.panels.map((p, j) => j === +i ? { ...p, [k]: value } : p) } : s);
+    }
+  }, [script]);
 
   async function generateScript(prompt: string, model: string) {
     setGeneratingScript(true);
@@ -93,6 +117,7 @@ export function EpisodeStage({ slug }: { slug: string }) {
   const defaultPrompt = buildEpisodeScriptPrompt(story, art, episodeTitle, panelCount);
 
   return (
+    <ChatContextProvider screenName="Episode Script" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold">Episode</h1>
@@ -159,5 +184,7 @@ export function EpisodeStage({ slug }: { slug: string }) {
         </div>
       )}
     </div>
+    <FloatingChat />
+    </ChatContextProvider>
   );
 }
