@@ -6,6 +6,21 @@ import { useChatContext } from '@/contexts/ChatContext';
 
 type AnyPart = Record<string, unknown>;
 
+function renderMarkdown(text: string) {
+  return text.split('\n').map((line, li) => (
+    <span key={li}>
+      {line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).map((chunk, ci) => {
+        if (chunk.startsWith('**') && chunk.endsWith('**'))
+          return <strong key={ci}>{chunk.slice(2, -2)}</strong>;
+        if (chunk.startsWith('*') && chunk.endsWith('*'))
+          return <em key={ci}>{chunk.slice(1, -1)}</em>;
+        return chunk;
+      })}
+      {li < text.split('\n').length - 1 && <br />}
+    </span>
+  ));
+}
+
 function extractFill(part: AnyPart): { field: string; value: string; id: string } | null {
   const isDynamic = part.type === 'dynamic-tool' && part.toolName === 'fillField';
   const isStatic = typeof part.type === 'string' && part.type.startsWith('tool-');
@@ -128,21 +143,24 @@ export function FloatingChat() {
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div className="max-w-[85%] space-y-1">
-                      {fills.map((f) => (
-                        <div key={f.id} className="inline-flex items-center gap-1 bg-green-100 text-green-800 text-xs rounded-full px-3 py-1 mr-1">
-                          <span>✓ Filled</span>
-                          <span className="font-mono font-medium">{f.field}</span>
-                        </div>
-                      ))}
+                      {fills.map((f) => {
+                        const label = ctx?.fields?.find(fi => fi.name === f.field)?.label ?? f.field;
+                        return (
+                          <div key={f.id} className="inline-flex items-center gap-1 bg-green-100 text-green-800 text-xs rounded-full px-3 py-1 mr-1 mb-1">
+                            <span>✓</span>
+                            <span className="font-medium">{label}</span>
+                          </div>
+                        );
+                      })}
                       {text && (
                         <div
-                          className={`rounded-2xl px-4 py-2 text-sm whitespace-pre-wrap leading-relaxed ${
+                          className={`rounded-2xl px-4 py-2 text-sm leading-relaxed ${
                             msg.role === 'user'
                               ? 'bg-primary text-primary-foreground rounded-br-sm'
                               : 'bg-muted text-foreground rounded-bl-sm'
                           }`}
                         >
-                          {text}
+                          {msg.role === 'assistant' ? renderMarkdown(text) : text}
                         </div>
                       )}
                     </div>
