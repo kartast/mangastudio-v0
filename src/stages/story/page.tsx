@@ -4,8 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { buildStoryBibleFromForm } from './prompts';
 import type { StoryBible } from '@/lib/types';
-import { ChatContextProvider } from '@/contexts/ChatContext';
-import { FloatingChat } from '@/components/FloatingChat';
+import { ChatPanel } from '@/components/ChatPanel';
 
 const emptyCharacter = () => ({ id: crypto.randomUUID(), name: '', role: 'supporting' as const, personalitySummary: '', relationships: [] });
 const emptyRule = () => ({ id: crypto.randomUUID(), name: '', description: '' });
@@ -71,7 +70,7 @@ export function StoryStage({ slug }: { slug: string }) {
   }, [slug, characters, worldRules, factions, seasonArc]);
 
   return (
-    <ChatContextProvider screenName="Story Bible" fields={chatFields} onFill={handleFill}>
+    <ChatPanel screenName="Story Bible" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8 max-w-2xl">
       <div>
         <h1 className="text-2xl font-bold">Story</h1>
@@ -123,7 +122,6 @@ export function StoryStage({ slug }: { slug: string }) {
         {saved && <span className="text-sm text-green-600">Saved ✓</span>}
       </div>
     </div>
-    <FloatingChat />
-    </ChatContextProvider>
+    </ChatPanel>
   );
 }

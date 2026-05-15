@@ -5,8 +5,7 @@ import { PromptPanel } from '@/components/PromptPanel';
 import { buildEpisodeScriptPrompt, buildPanelImagePrompt } from './prompts';
 import type { StoryBible, ArtBible, EpisodeScript, EpisodePanel } from '@/lib/types';
 import { ALLOWED_TEXT_MODELS, ALLOWED_IMAGE_MODELS } from '@/lib/ai';
-import { ChatContextProvider } from '@/contexts/ChatContext';
-import { FloatingChat } from '@/components/FloatingChat';
+import { ChatPanel } from '@/components/ChatPanel';
 
 type PanelImageState = { jobId: string | null; blobUrl: string | null; loading: boolean };
 
@@ -117,7 +116,7 @@ export function EpisodeStage({ slug }: { slug: string }) {
   const defaultPrompt = buildEpisodeScriptPrompt(story, art, episodeTitle, panelCount);
 
   return (
-    <ChatContextProvider screenName="Episode Script" fields={chatFields} onFill={handleFill}>
+    <ChatPanel screenName="Episode Script" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold">Episode</h1>
@@ -184,7 +183,6 @@ export function EpisodeStage({ slug }: { slug: string }) {
         </div>
       )}
     </div>
-    <FloatingChat />
-    </ChatContextProvider>
+    </ChatPanel>
   );
 }

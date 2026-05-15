@@ -5,8 +5,7 @@ import { PromptPanel } from '@/components/PromptPanel';
 import { buildCharacterPrompt, buildLocationPrompt } from './prompts';
 import type { StoryBible, ArtBible } from '@/lib/types';
 import { ALLOWED_IMAGE_MODELS } from '@/lib/ai';
-import { ChatContextProvider } from '@/contexts/ChatContext';
-import { FloatingChat } from '@/components/FloatingChat';
+import { ChatPanel } from '@/components/ChatPanel';
 
 type ArtifactRow = { id: string; subjectId: string; displayName: string; activeVersion: number };
 type VersionRow = { artifactId: string; n: number; blobUrl?: string };
@@ -82,7 +81,7 @@ export function VisualsStage({ slug }: { slug: string }) {
   const styleRefCtx = styleRefBlobUrl ? { scenePrompt: '', styleDirectives: art.styleDirectives } : null;
 
   return (
-    <ChatContextProvider screenName="Visuals — Character & Location References" fields={[]} onFill={() => {}}>
+    <ChatPanel screenName="Visuals — Character & Location References" fields={[]} onFill={() => {}}>
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Visuals</h1>
@@ -142,7 +141,6 @@ export function VisualsStage({ slug }: { slug: string }) {
         })}
       </div>
     </div>
-    <FloatingChat />
-    </ChatContextProvider>
+    </ChatPanel>
   );
 }

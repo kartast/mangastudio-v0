@@ -4,8 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { buildArtBibleFromForm } from './prompts';
 import type { ArtBible, StoryBible } from '@/lib/types';
-import { ChatContextProvider } from '@/contexts/ChatContext';
-import { FloatingChat } from '@/components/FloatingChat';
+import { ChatPanel } from '@/components/ChatPanel';
 
 const emptyArtChar = (id: string) => ({ id, physicalDescription: '', costume: '', distinguishingFeatures: '' });
 const emptyLocation = () => ({ id: crypto.randomUUID(), name: '', description: '', mood: '' });
@@ -78,7 +77,7 @@ export function WorldStage({ slug }: { slug: string }) {
   if (!storyBible) return <p className="text-muted-foreground">Save the Story stage first.</p>;
 
   return (
-    <ChatContextProvider screenName="World / Art Bible" fields={chatFields} onFill={handleFill}>
+    <ChatPanel screenName="World / Art Bible" fields={chatFields} onFill={handleFill}>
     <div className="space-y-8 max-w-2xl">
       <div>
         <h1 className="text-2xl font-bold">World</h1>
@@ -129,7 +128,6 @@ export function WorldStage({ slug }: { slug: string }) {
         {saved && <span className="text-sm text-green-600">Saved ✓</span>}
       </div>
     </div>
-    <FloatingChat />
-    </ChatContextProvider>
+    </ChatPanel>
   );
 }
